@@ -86,6 +86,8 @@ UsbDeviceLock::~UsbDeviceLock() {
 #else
 /* -------------------------------------------------------------------- POSIX */
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <cerrno>
 #include <sys/file.h>
 #include <unistd.h>
 
@@ -108,6 +110,15 @@ UsbDeviceLock::Result UsbDeviceLock::try_acquire(libusb_device *dev,
    * O_NOFOLLOW so a pre-planted symlink in the world-writable tmpdir can't
    * redirect the open. */
   _fd = ::open(_path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW, 0666);
+  if (_fd >= 0) {
+    /* The umask (022 by default) turns the 0666 above into 0644; set it
+     * explicitly. Fails harmlessly on a file another user created. */
+    (void)::fchmod(_fd, 0666);
+  } else if (errno == EACCES) {
+    /* A file another user created under an old umask: flock needs no write
+     * access, so a read-only descriptor still takes part in the lock. */
+    _fd = ::open(_path.c_str(), O_RDONLY | O_NOFOLLOW);
+  }
   if (_fd < 0) {
     if (reason != nullptr)
       *reason = "cannot open lock file " + _path;
