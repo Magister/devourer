@@ -844,6 +844,20 @@ bool HalJaguar3::perm_mac(uint8_t out[6]) {
     std::memcpy(_perm_mac, map + mac_logical_off(), sizeof(_perm_mac));
     _perm_mac_valid = mac_programmed(_perm_mac);
   }
+  if (!_perm_mac_valid && !_perm_mac_probed && !_efuse_cache_valid &&
+      _variant == ChipVariant::C8822E) {
+    /* Asked before bring-up (adapter discovery: which unit is this?). Run
+     * rtw_hal_init's own first steps up to its one-shot OTP decode, where OTP
+     * access is reliable, then power the card off again: power_on() starts
+     * from a reset, so a later bring-up is unaffected. One attempt. */
+    _perm_mac_probed = true;
+    _device.hci_setup();
+    _macinit.pre_init_system_cfg();
+    power_on();
+    read_chip_version();
+    cache_efuse_8822e();
+    power_off();
+  }
   if (!_perm_mac_valid)
     return false;
   std::memcpy(out, _perm_mac, sizeof(_perm_mac));
