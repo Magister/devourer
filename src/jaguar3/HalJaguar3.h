@@ -95,7 +95,8 @@ public:
    *
    * On 8822E this is served from the value captured during rtw_hal_init: the
    * OTP is not reliably readable after TX/coex bring-up by design, the same
-   * reason _efuse_cache exists. On 8822C the map is read on demand, one
+   * reason _efuse_cache exists. Asked before any bring-up, it powers the card
+   * on just long enough for that same decode, then off. On 8822C the map is read on demand, one
    * attempt. false when unprogrammed (all-0xFF) or unread (all-0x00). */
   bool perm_mac(uint8_t out[6]);
 
@@ -247,7 +248,7 @@ private:
   static bool mac_programmed(const uint8_t m[6]);
   uint8_t _perm_mac[6] = {};
   bool _perm_mac_valid = false;
-  bool _perm_mac_probed = false; /* 8822C on-demand walk: one attempt only */
+  bool _perm_mac_probed = false; /* on-demand read (8822C walk, 8822E pre-bring-up probe): one attempt only */
 
   RtlAdapter _device;
   devourer::DeviceConfig _cfg; /* skip_iqk + calibration forward */
