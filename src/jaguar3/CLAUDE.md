@@ -206,8 +206,14 @@ sweep at ch149 (old default, offset knob) put the clean ceiling for every rate
 at index 72; MCS7 and 54 Mb/s fail from index 80, where the output starts to
 compress (the last 48 steps add only 6–8 dB), while MCS1 and 6 Mb/s stay clean
 to 127. So the factory MCS7 reference (74) sits at that edge, and the factory
-shape lifts MCS0 / 6M to ~98 — compressed but clean on this card. A positive
-offset on the new default costs the high rates first.
+shape lifts MCS0 / 6M to ~98 — compressed but clean on this card. On air
+(same card, ch149, old and new build back to back at one position): the new
+offset 0 gives MCS7 the RSSI of the old flat index 74 and MCS1 / 6M that of
+the old flat 98, so the efuse base and the per-rate mapping land where the
+readback says. MCS7 is 100 % there, but 54 Mb/s, which the table puts 4 steps
+above MCS7 (index 78), already loses ~24 %; at +8 MCS7 drops to ~74 % and
+54 Mb/s to 0. At -40 every rate is clean. So on this card the new default is
+at the edge for the high rates, and any positive offset breaks them first.
 
 A caller table (`SetTxPowerRateDiffs`) replaces the shape on either die. Note
 the 2SS consequence on the 2T2R C: the caller struct describes the 1SS ladder
