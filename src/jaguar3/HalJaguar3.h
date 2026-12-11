@@ -57,11 +57,11 @@ public:
   uint8_t efuse_phys_read_8822e(uint16_t addr); /* one byte; pwr-cut must be on */
   void config_pa_bias_8822e();           /* efuse PA-bias trim -> RF 0x60 (kfree) */
 
-  /* Read the efuse-calibrated 5 GHz BW40 base TXAGC index for `channel` on each
-   * RF path (the per-channel calibration the kernel programs; devourer otherwise
-   * hardcodes JAGUAR3_TXPWR_REF_BASE). 0xFF = unprogrammed. 8822E only. */
-  void read_efuse_txpwr_base_8822e(uint8_t channel, uint8_t &base_a,
-                                   uint8_t &base_b);
+  /* Read the efuse-calibrated 5 GHz BW40 base TXAGC index (+ the BW20 diff) for
+   * `channel` on each RF path — the per-channel calibration the kernel
+   * programs. 0xFF = unprogrammed, 2.4 GHz, or (8822C) an EFUSE map that did
+   * not decode; the caller then uses its fixed fallback reference. Both dies. */
+  void read_efuse_txpwr_base(uint8_t channel, uint8_t &base_a, uint8_t &base_b);
 
   /* Decoded chip identity (valid after read_chip_version). */
   struct ChipVersion {
@@ -230,8 +230,12 @@ private:
    * from the cache — the efuse is not reliably readable later (e.g. in InitWrite,
    * after TX/coex bring-up). 8822E only; a no-op leaves the cache invalid. */
   void cache_efuse_8822e();
+  /* The 8822C counterpart, lazy and once (see the .cpp): fills _efuse_cache on
+   * first use for the per-channel TX-power base. */
+  void cache_efuse_8822c();
   uint8_t _efuse_cache[0x100];
   bool _efuse_cache_valid = false;
+  bool _efuse_cache_8822c_tried = false; /* one decode attempt, kept even if it failed */
 
   /* EFUSE MAC (see perm_mac). Logical 0x157 sits past _efuse_cache, so the
    * 8822E capture decodes into a larger local buffer and copies both out —

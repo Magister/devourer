@@ -475,22 +475,26 @@ private:
   /* TX+RX intent (DEVOURER_TX_WITH_RX at InitWrite / an RX-side Init):
    * keeps the RX filters open across the TX bring-up. */
   bool _rx_wanted = false;
-  /* Cached 8822E per-channel-group efuse base refs (the values InitWrite
-   * derived, incl. the 0x4b fallback) so an offset-only step recomputes
-   * effective refs without re-deriving; invalidated by a channel change. */
+  /* Cached per-channel-group efuse base refs (the values apply_tx_power_current
+   * derived, incl. the fallbacks) so an offset-only step recomputes effective
+   * refs without re-deriving; invalidated by a channel change. _pwr_ref_shaped:
+   * the refs carry the phy_reg_pg per-rate shape (always on the 8822E; on the
+   * 8822C only when its efuse gave a 5 GHz base — else the flat 0x28 path). */
   uint8_t _pwr_ref_a = 0, _pwr_ref_b = 0;
   bool _pwr_ref_valid = false;
+  bool _pwr_ref_shaped = false;
   /* True while the 0x3a00 per-rate diff table is zeroed (flat semantics /
-   * 8822C default shape) — repeated flat steps then skip the 32-dword
+   * the 8822C flat fallback) — repeated flat steps then skip the 32-dword
    * re-zero. */
   bool _diffs_zeroed = false;
   /* Caller-supplied per-rate TXAGC diffs (SetTxPowerRateDiffs), in place of
-   * the die's default shape (the 8822E's phy_reg_pg table, the 8822C's flat
-   * reference). std::nullopt = that default. Read/written under _reg_mu once
+   * the die's default shape (its phy_reg_pg table over the efuse refs; the
+   * 8822C's flat reference where it has no efuse base). std::nullopt = that
+   * default. Read/written under _reg_mu once
    * brought up. */
   std::optional<devourer::TxRateDiffsQdb> _rate_diffs;
   /* Re-program TXAGC from the current knob state. full=true re-derives the
-   * 8822E efuse refs + rewrites the per-rate diff table (bring-up / channel
+   * efuse refs + rewrites the per-rate diff table (bring-up / channel
    * change / flat<->efuse transitions); full=false is the light offset step.
    * Caller holds _reg_mu when the coex thread may be running. */
   void apply_tx_power_current(bool full);

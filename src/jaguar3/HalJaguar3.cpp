@@ -679,7 +679,7 @@ bool HalJaguar3::probe_efuse_map(uint8_t *map, size_t len) {
 }
 
 /* Decode the packed (extended-header) EFUSE into a logical map. Shared by
- * read_efuse_rfe_type and read_efuse_txpwr_base_8822e. `map` must be zero-init'd
+ * read_efuse_rfe_type and read_efuse_txpwr_base. `map` must be zero-init'd
  * by the caller (this fills 0xFF for gaps). Standard Realtek section format:
  * header (or header+ext) gives a logical block offset + 4-bit word-enable; each
  * enabled 2-byte word follows.
@@ -888,24 +888,54 @@ static int chnl_group_5g(uint8_t ch) {
   return 13;
 }
 
+/* Lazy one-time decode of the 8822C logical EFUSE into _efuse_cache. The C's
+ * OTP stays readable after bring-up (why probe_efuse_map is C-only), so unlike
+ * the 8822E's early capture this can run on first use — but a full walk is
+ * hundreds of byte reads over USB, so it runs once and channel changes are then
+ * served from the cache. The map is kept only if it carries the Realtek EEPROM
+ * id (0x8129 at logical 0): a blank or misread OTP leaves the cache invalid and
+ * the caller on its flat fallback. */
+void HalJaguar3::cache_efuse_8822c() {
+  if (_variant != ChipVariant::C8822C || _efuse_cache_valid ||
+      _efuse_cache_8822c_tried)
+    return;
+  _efuse_cache_8822c_tried = true;
+  uint8_t map[sizeof(_efuse_cache)] = {};
+  read_efuse_logical_map(map, sizeof(map));
+  if (map[0] != 0x29 || map[1] != 0x81) {
+    _logger->warn("Jaguar3(8822c): efuse id 0x{:02x}{:02x} is not 0x8129 — "
+                  "factory TX power not used",
+                  map[1], map[0]);
+    return;
+  }
+  std::memcpy(_efuse_cache, map, sizeof(_efuse_cache));
+  _efuse_cache_valid = true;
+  _logger->info("Jaguar3(8822c): efuse decoded (0x22={:x} 0x4c={:x} 0xca={:x})",
+                _efuse_cache[0x22], _efuse_cache[0x4c], _efuse_cache[0xca]);
+}
+
 /* Read the efuse-calibrated 5 GHz BW40 base TXAGC index for `channel` on the two
  * RF paths (logical map: path A 5G section @0x22, path B @0x4C, indexed by
- * channel group). Returns the per-path base bytes; 0xFF means unprogrammed. This
- * is the per-channel calibration the kernel programs and devourer otherwise
- * hardcodes (JAGUAR3_TXPWR_REF_BASE). 8822E only. */
-void HalJaguar3::read_efuse_txpwr_base_8822e(uint8_t channel, uint8_t &base_a,
-                                             uint8_t &base_b) {
+ * channel group — the same layout on the 8822C and the 8822E). Returns the
+ * per-path base bytes; 0xFF means unprogrammed (or, on the 8822C, an EFUSE
+ * whose map did not decode). This is the per-channel calibration the kernel
+ * programs; without it devourer falls back to a fixed reference. */
+void HalJaguar3::read_efuse_txpwr_base(uint8_t channel, uint8_t &base_a,
+                                       uint8_t &base_b) {
   base_a = base_b = 0xFF;
-  if (_variant != ChipVariant::C8822E)
-    return;
   if (channel <= 14) /* 2.4G base is a different efuse section (0x10/0x3A) with a
                       * distinct CCK/BW40 layout — not handled here; caller falls
                       * back to the tuned default. */
     return;
-  constexpr uint16_t k5gA = 0x22, k5gB = 0x4C; /* EEPROM_TX_PWR_INX_8822E 5G start */
+  constexpr uint16_t k5gA = 0x22, k5gB = 0x4C; /* EEPROM_TX_PWR_INX 5G start */
   const uint8_t *map;
-  uint8_t local[0x80];
-  if (_efuse_cache_valid) {
+  uint8_t local[0x80] = {};
+  if (_variant == ChipVariant::C8822C) {
+    cache_efuse_8822c();
+    if (!_efuse_cache_valid)
+      return;
+    map = _efuse_cache;
+  } else if (_efuse_cache_valid) {
     map = _efuse_cache; /* decoded early where OTP access is reliable */
   } else {
     read_efuse_logical_map(local, sizeof(local));
@@ -920,8 +950,9 @@ void HalJaguar3::read_efuse_txpwr_base_8822e(uint8_t channel, uint8_t &base_a,
   auto s4 = [](uint8_t v) -> int { int n = v & 0x0F; return (n & 0x8) ? n - 16 : n; };
   if (base_a != 0xFF) base_a = static_cast<uint8_t>(base_a + s4(map[k5gA + 14]));
   if (base_b != 0xFF) base_b = static_cast<uint8_t>(base_b + s4(map[k5gB + 14]));
-  _logger->info("Jaguar3(8822e): efuse 5G ch{} grp{} ref A=0x{:x} B=0x{:x}",
-                channel, g, base_a, base_b);
+  _logger->info("Jaguar3({}): efuse 5G ch{} grp{} ref A=0x{:x} B=0x{:x}",
+                _variant == ChipVariant::C8822C ? "8822c" : "8822e", channel,
+                g, base_a, base_b);
 }
 
 namespace {

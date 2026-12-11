@@ -44,9 +44,10 @@ extern "C" {
  * HT); verified on-air that programming it lifts the MCS7 signal from ~7 dB to
  * the kernel's ~10 dB above the SDR noise floor. See InitWrite for context. */
 static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE = 0x4b;
-/* 8822c (CU) flat reference: the value the demo previously imposed (40 = 0x28),
- * kept so the SDR-validated CU behaviour is unchanged after the demo stopped
- * setting a default. */
+/* 8822c (CU) fallback reference: the flat value the demo previously imposed
+ * (40 = 0x28), used where the CU's efuse gives no 5 GHz base (2.4 GHz, a blank
+ * or undecodable EFUSE). With calibration the CU starts from its efuse base
+ * instead — on an LB-LINK WDN1300H 74..82, i.e. 34..42 steps above this. */
 static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE_8822C = 0x28;
 
 RtlJaguar3Device::RtlJaguar3Device(RtlAdapter device, Logger_t logger,
@@ -1637,12 +1638,16 @@ void RtlJaguar3Device::SetMonitorChannel(SelectedChannel channel) {
    * layout comments them out). */
   _rx_bw_code.store(channel_width_to_bw_code(channel.ChannelWidth),
                     std::memory_order_relaxed);
-  /* Runtime TX-power knobs in use: re-fold them against the NEW channel
-   * group's efuse refs (8822E bases are per-group). Gated on a knob being
-   * active so the legacy no-knob path stays byte-identical. */
+  /* Re-fold TX power against the NEW channel group's efuse refs: both dies'
+   * bases are per-group, so a channel change re-applies even with no knob in
+   * use (it used to be gated on an offset/override, which left a no-knob or
+   * caller-table-only link on the bring-up channel's base — harmless while
+   * the 8822C was flat, wrong once its efuse base is used). A same-channel
+   * call with no knob still writes nothing. */
   if (ch_changed)
     _pwr_ref_valid = false;
-  if (_brought_up && (_tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0))
+  if (_brought_up &&
+      (ch_changed || _tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0))
     apply_tx_power_current(/*full=*/true);
   /* dis_cca is sticky — the channel set rewrote the BB CCA registers, so
    * re-assert the disable if it was armed. */
@@ -1738,10 +1743,11 @@ void RtlJaguar3Device::FastRetune(uint8_t channel, bool cache_rf) {
     _channel.Channel = channel;
     /* Only the fw fast path (DEVOURER_FASTRETUNE_FW=2) accepts a band
      * change; the firmware retunes the chip but power folding is host-side —
-     * re-fold active knobs against the new band's tables (the same gating
-     * SetMonitorChannel applies). */
-    if (band_change && _brought_up &&
-        (_tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0))
+     * re-fold against the new band's tables, knob or not (as
+     * SetMonitorChannel does). A same-band hop leaves TXAGC alone by design,
+     * so a hop across 5 GHz efuse channel groups keeps the previous group's
+     * base (up to ~2 dB on a WDN1300H between ch36 and ch149). */
+    if (band_change && _brought_up)
       apply_tx_power_current(/*full=*/true);
     /* No apply_igi_floor_locked here, deliberately: the lean hop keeps the
      * width and leaves IGI (0x1d70) where it found it, and the floor's value
@@ -1831,24 +1837,35 @@ void RtlJaguar3Device::apply_tx_power_current(bool full) {
     return;
   }
 
-  if (_variant == jaguar3::ChipVariant::C8822E) {
-    /* Default TX power (8822e). The TXAGC reference base is the per-channel
-     * power index the kernel programs, from the efuse power-by-rate table
-     * (logical 0x22 path A / 0x4C path B, per channel-group); when the byte is
-     * valid (<= txgi_max 127) it is used verbatim for kernel-faithful
-     * per-channel power. On bare modules the byte is unprogrammed (0xFF) and
-     * devourer falls back to JAGUAR3_TXPWR_REF_BASE — an empirically
-     * on-air-matched default that is not below the kernel's. The per-rate
-     * diffs come from the BB phy_reg_pg table (apply_power_by_rate_8822e);
-     * full TSSI-offset power-by-rate is a follow-up. The derived base refs
-     * are cached so an offset-only step is just the light ref writes. */
-    if (full || !_pwr_ref_valid) {
-      uint8_t efuse_a = 0xFF, efuse_b = 0xFF;
-      _hal.read_efuse_txpwr_base_8822e(_channel.Channel, efuse_a, efuse_b);
+  /* Default TX power: the TXAGC reference base is the per-channel power index
+   * the kernel programs, from the efuse power table (logical 0x22 path A /
+   * 0x4C path B, per channel-group, + the BW20 diff), with the per-rate diffs
+   * from the die's BB phy_reg_pg table (apply_power_by_rate). Both dies use the
+   * same layout and the same walk. Where the efuse gives no 5 GHz base:
+   *   - 8822e: JAGUAR3_TXPWR_REF_BASE, an empirically on-air-matched default
+   *     that is not below the kernel's, still with the per-rate shape (bare
+   *     modules ship unprogrammed);
+   *   - 8822c: the old flat JAGUAR3_TXPWR_REF_BASE_8822C with zeroed diffs
+   *     (2.4 GHz, a blank EFUSE, or one whose map did not decode), so a CU
+   *     without usable calibration behaves exactly as before.
+   * Full TSSI-offset power-by-rate is a follow-up. The derived base refs are
+   * cached so an offset-only step is just the light ref writes. */
+  if (full || !_pwr_ref_valid) {
+    uint8_t efuse_a = 0xFF, efuse_b = 0xFF;
+    _hal.read_efuse_txpwr_base(_channel.Channel, efuse_a, efuse_b);
+    if (_variant == jaguar3::ChipVariant::C8822E) {
       _pwr_ref_a = (efuse_a <= 127) ? efuse_a : JAGUAR3_TXPWR_REF_BASE;
       _pwr_ref_b = (efuse_b <= 127) ? efuse_b : JAGUAR3_TXPWR_REF_BASE;
-      _pwr_ref_valid = true;
+      _pwr_ref_shaped = true;
+    } else {
+      _pwr_ref_shaped = efuse_a <= 127 && efuse_b <= 127;
+      _pwr_ref_a = _pwr_ref_shaped ? efuse_a : JAGUAR3_TXPWR_REF_BASE_8822C;
+      _pwr_ref_b = _pwr_ref_shaped ? efuse_b : JAGUAR3_TXPWR_REF_BASE_8822C;
     }
+    _pwr_ref_valid = true;
+  }
+
+  if (_pwr_ref_shaped) {
     const uint8_t ra = clamp127(static_cast<int>(_pwr_ref_a) + off);
     const uint8_t rb = clamp127(static_cast<int>(_pwr_ref_b) + off);
     if (full || _diffs_zeroed) {
@@ -1859,7 +1876,7 @@ void RtlJaguar3Device::apply_tx_power_current(bool full) {
       if (_rate_diffs)
         _radioManagement.apply_rate_diffs(ra, rb, *_rate_diffs);
       else
-        _radioManagement.apply_power_by_rate_8822e(_channel.Channel, ra, rb);
+        _radioManagement.apply_power_by_rate(_channel.Channel, ra, rb);
       _diffs_zeroed = false;
     } else {
       _radioManagement.apply_tx_power_refs(ra, rb);
@@ -1867,9 +1884,8 @@ void RtlJaguar3Device::apply_tx_power_current(bool full) {
     return;
   }
 
-  /* 8822c (CU): preserve the flat reference the demo used to impose (40) so
-   * the SDR-validated CU TX power is unchanged. The CU's efuse-calibrated
-   * per-rate default is a follow-up; the offset shifts this reference. */
+  /* 8822c without usable efuse calibration: the flat reference the demo used
+   * to impose (40), the offset shifting it. */
   const uint8_t rc = clamp127(static_cast<int>(JAGUAR3_TXPWR_REF_BASE_8822C) + off);
   if (_rate_diffs) {
     /* A caller table shapes the CU through the same TXAGC block the EU uses
