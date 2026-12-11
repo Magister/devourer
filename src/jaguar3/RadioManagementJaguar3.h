@@ -102,13 +102,14 @@ public:
    * written in every mode (TX+RX included). */
   void set_tx_power_ref(uint8_t idx, bool zero_diffs = true);
 
-  /* Apply the 8822e phy_reg_pg power-by-rate table for `channel`'s band: sets
-   * the OFDM/CCK reference PER PATH (ref_a -> 0x18e8/0x18a0, ref_b -> 0x41e8/
-   * 0x41a0) and writes the per-rate diff table (0x3a00) so robust low rates get
-   * the kernel's by-rate boost instead of a flat reference. The per-path refs
-   * come from the efuse per-channel base (the kernel programs a distinct path-A/
-   * path-B base, e.g. 0x4b/0x54 at ch36). */
-  void apply_power_by_rate_8822e(uint8_t channel, uint8_t ref_a, uint8_t ref_b);
+  /* Apply the die's phy_reg_pg power-by-rate table (8822C or 8822E) for
+   * `channel`'s band: sets the OFDM/CCK reference PER PATH (ref_a -> 0x18e8/
+   * 0x18a0, ref_b -> 0x41e8/0x41a0) and writes the per-rate diff table (0x3a00)
+   * so robust low rates get the kernel's by-rate boost instead of a flat
+   * reference. The per-path refs come from the efuse per-channel base (the
+   * kernel programs a distinct path-A/path-B base, e.g. 0x4b/0x54 at ch36 on an
+   * 8812EU). A no-op when the die's table is not compiled in. */
+  void apply_power_by_rate(uint8_t channel, uint8_t ref_a, uint8_t ref_b);
 
   /* Light TX-power step: just the gated reference writes —
    * 0x18e8/0x41e8[16:10] (OFDM per path), 0x18a0/0x41a0[22:16] (CCK) —

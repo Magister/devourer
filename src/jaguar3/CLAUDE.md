@@ -185,13 +185,39 @@ clearing the `0x1c90[15]` gate. The diff table is offset-invariant (an offset
 shifts the reference; the shape rides on top), so a runtime offset step is ~8
 register writes instead of 8 + 32.
 
-The one real divergence is the *default shape*: the **E** derives per-path
-references from the efuse power-by-rate table and walks `phy_reg_pg` for the
-diffs; the **C** uses a flat `JAGUAR3_TXPWR_REF_BASE_8822C` on both paths with
-no calibrated shape underneath. A caller table (`SetTxPowerRateDiffs`) replaces
-that shape on either die. Note the 2SS consequence on the 2T2R C: the caller
-struct describes the 1SS ladder only, so MCS8..15 stay at the reference while
-MCS0..7 carries the caller's shape.
+The *default shape* is the same on both dies at 5 GHz: per-path references from
+the efuse power table (logical `0x22` path A / `0x4C` path B, one BW40 base per
+channel group, + the BW20 diff nibble at byte 14 of each section; one layout on
+both dies) and the die's `phy_reg_pg` walked for the per-rate diffs
+(`apply_power_by_rate`; MCS7 is the zero anchor, MCS0 / 6M sit +24 above it on
+both tables). Where the efuse gives no 5 GHz base the dies differ: the **E**
+falls back to `JAGUAR3_TXPWR_REF_BASE` (0x4b) and keeps the per-rate shape; the
+**C** falls back to the old flat `JAGUAR3_TXPWR_REF_BASE_8822C` (0x28) with
+zeroed diffs — on 2.4 GHz, on a blank EFUSE, and on a map without the 0x8129
+EEPROM id. The C decodes its EFUSE lazily, once, at the first TX-power apply
+of bring-up (`cache_efuse_8822c`; that whole stage, `j3init.txpower_pre`, took
+50 ms / 2 170 USB transfers on a WDN1300H), and serves channel changes from
+that cache; the E captures early (`cache_efuse_8822e`).
+
+Measured on an LB-LINK WDN1300H (8812CU, RFE 3): bases 82 (ch ≤64) / 78
+(100–130) / 74 (≥132) on path A, 79 / 79 / 74 on path B — 34..42 steps
+(≈8.5–10.5 dB at 0.25 dB/step) above the old flat 40. The flat-diff on-air
+sweep at ch149 (old default, offset knob) put the clean ceiling for every rate
+at index 72; MCS7 and 54 Mb/s fail from index 80, where the output starts to
+compress (the last 48 steps add only 6–8 dB), while MCS1 and 6 Mb/s stay clean
+to 127. So the factory MCS7 reference (74) sits at that edge, and the factory
+shape lifts MCS0 / 6M to ~98 — compressed but clean on this card. A positive
+offset on the new default costs the high rates first.
+
+A caller table (`SetTxPowerRateDiffs`) replaces the shape on either die. Note
+the 2SS consequence on the 2T2R C: the caller struct describes the 1SS ladder
+only, so MCS8..15 stay at the reference while MCS0..7 carries the caller's
+shape.
+
+`SetMonitorChannel` re-applies TX power on every channel change (the bases are
+per channel group), with or without a knob in use. `FastRetune` re-applies only
+on a band change: a same-band hop across efuse groups keeps the previous
+group's base (8 steps between ch36 and ch149 on the WDN1300H's path A).
 
 `GetTxPowerState` reads the references back from the chip (`hw_readback=true`),
 but the diff half is the software copy — `0x3a00` is not read back.
